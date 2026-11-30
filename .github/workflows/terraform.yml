@@ -1,0 +1,122 @@
+name: terraform
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+# Standard: nur lesen. Jeder Job bekommt nur, was er braucht.
+permissions:
+  contents: read
+
+# Nie zwei Laeufe gleichzeitig gegen denselben State.
+concurrency:
+  group: terraform-ci-demo
+  cancel-in-progress: false
+
+env:
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+  TF_DIR: live/demo
+  TF_VERSION: "1.17.2"
+  TF_VAR_project_id: ${{ vars.GCP_PROJECT_ID }}
+
+jobs:
+  pruefen:
+    name: Pruefen (fmt, validate)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Format pruefen
+        run: terraform fmt -check -recursive -diff
+
+      - name: Init ohne Backend
+        run: terraform -chdir="$TF_DIR" init -backend=false
+
+      - name: Validieren
+        run: terraform -chdir="$TF_DIR" validate -no-color
+
+  plan:
+    name: Plan (zum Review)
+    needs: pruefen
+    # Nur fuer Pull Requests aus dem eigenen Repository, nicht aus fremden Kopien.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Bei Google Cloud anmelden (ohne Schluessel)
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Init
+        run: terraform -chdir="$TF_DIR" init -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+
+      - name: Plan
+        run: terraform -chdir="$TF_DIR" plan -no-color -lock-timeout=60s -out=tfplan
+
+      - name: Plan als Kommentar in den Pull Request schreiben
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMMER: ${{ github.event.pull_request.number }}
+        run: |
+          {
+            echo "### Terraform Plan"
+            echo
+            echo '```'
+            terraform -chdir="$TF_DIR" show -no-color tfplan
+            echo '```'
+          } > plan.md
+          gh pr comment "$PR_NUMMER" --body-file plan.md
+
+  apply:
+    name: Apply (nach Freigabe)
+    needs: pruefen
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # Die Umgebung hat in GitHub einen Pflicht-Freigeber. Der Job wartet auf ihn.
+    environment: produktion
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Bei Google Cloud anmelden (ohne Schluessel)
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Init
+        run: terraform -chdir="$TF_DIR" init -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+
+      - name: Plan
+        run: terraform -chdir="$TF_DIR" plan -no-color -lock-timeout=60s -out=tfplan
+
+      - name: Apply
+        run: terraform -chdir="$TF_DIR" apply -no-color -lock-timeout=60s tfplan

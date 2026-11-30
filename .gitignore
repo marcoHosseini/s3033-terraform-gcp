@@ -1,0 +1,10 @@
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+plan.md
+crash.log
+*_override.tf
+*_override.tf.json
+gha-creds-*.json
