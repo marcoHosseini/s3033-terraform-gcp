@@ -1,8 +1,8 @@
 module "netz" {
   source = "../../modules/netz"
 
-  name_prefix = "s3033-ci"
-  region      = var.region
+      name_prefix = "s3033-ci"
+  region      = var.regoin
   netz_cidr   = "10.50.0.0/16"
 
   subnetze = {
